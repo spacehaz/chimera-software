@@ -1,0 +1,4 @@
+CompileFlags:
+  CompilationDatabase: /Users/hazobaykulov/www/C/chimera-software/build
+  Remove: [-m*, -f*]
+  BuiltinHeaders: QueryDriver
