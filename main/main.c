@@ -6,9 +6,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "u8g2.h"
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <string.h>
 
 // дисплей
 #define I2C_SDA_PIN 8
@@ -29,7 +29,7 @@
 #define PLANT_Y (-6) /* верхние пустые поля уходят, низ горшка на y=50 */
 #define FRAME_MS 150
 
-// вопрос как мы их определяем
+// из регистровой карты MPU-6050
 #define MPU6050_REG_SMPLRT_DIV 0x19
 #define MPU6050_REG_CONFIG 0x1A
 #define MPU6050_REG_GYRO_CONFIG 0x1B
@@ -316,12 +316,12 @@ static esp_err_t mpu_read_sample(mpu_sample_t *s) {
 // az; в одной строке — три поля одного типа, это не «стиль плохой», а обычная
 // запись. int16_t здесь обязателен: акселерометр выдаёт от −32768 до 32767.
 
-static void mpu_log_sample(void) {
+static float mpu_log_sample(void) {
 	mpu_sample_t s;
 	esp_err_t err = mpu_read_sample(&s);
 	if (err != ESP_OK) {
 		ESP_LOGE(TAG_IMU, "read sample failed: %s", esp_err_to_name(err));
-		return;
+		return NAN;
 	}
 
 	/* Датчик температуры: градусы = raw / 340 + 36.53.
@@ -331,6 +331,8 @@ static void mpu_log_sample(void) {
 
 	ESP_LOGI(TAG_IMU, "a=(%6d %6d %6d) g=(%6d %6d %6d) t=%.1f C", s.ax, s.ay,
 			 s.az, s.gx, s.gy, s.gz, temp_c);
+
+	return temp_c;
 }
 
 // - mpu_sample_t s; — не инициализирую: все поля заполнит mpu_read_sample, а
@@ -418,7 +420,7 @@ static uint8_t u8g2_esp32_gpio_and_delay_cb(u8x8_t *u8x8, uint8_t msg,
 /* Один кадр: очистить буфер, нарисовать спрайт, отправить на экран.
    Проверка размера кадра живёт в sprites.c — там известны сами массивы. */
 
-static void draw_plant(u8g2_t *u8g2, uint8_t frame) {
+static void draw_plant(u8g2_t *u8g2, uint8_t frame, char *text) {
 	u8g2_ClearBuffer(u8g2);
 
 	/* 1. Рамка по всей ширине и высоте экрана */
@@ -428,11 +430,10 @@ static void draw_plant(u8g2_t *u8g2, uint8_t frame) {
 	draw_xbm_2x(u8g2, PLANT_X, PLANT_Y, SRC_W, SRC_H, monstera_frames[frame]);
 
 	/* 3. Надпись в стиле комиксов снизу по центру */
-	const char *msg = "Coming soon...";
 	u8g2_SetFont(u8g2,
 				 u8g2_font_chikita_tr); /* компактный округлый комикс-шрифт */
-	const u8g2_uint_t text_w = u8g2_GetStrWidth(u8g2, msg);
-	u8g2_DrawStr(u8g2, (128 - text_w) / 2, 60, msg);
+	const u8g2_uint_t text_w = u8g2_GetStrWidth(u8g2, text);
+	u8g2_DrawStr(u8g2, (128 - text_w) / 2, 60, text);
 
 	u8g2_SendBuffer(u8g2);
 }
@@ -468,7 +469,8 @@ void app_main(void) {
 			 I2C_SCL_PIN_ACC);
 
 	static bool imu_ok = false;
-
+	char temp_str[16] = "--.- C"; // буфер для строки с запасом
+	float temp_c = NAN;
 	esp_err_t err =
 		i2c_bus_setup(I2C_NUM_1, I2C_SDA_PIN_ACC, I2C_SCL_PIN_ACC, IMU_SCL_HZ,
 					  MPU6050_ADDR, &s_bus_sensors, &s_dev_imu);
@@ -492,10 +494,15 @@ void app_main(void) {
 			(uint8_t)((elapsed_ms / FRAME_MS) % MONSTERA_FRAME_COUNT);
 
 		if (imu_ok) {
-			mpu_log_sample();
+			temp_c = mpu_log_sample();
+			if (!isnan(temp_c)) {
+				snprintf(temp_str, sizeof(temp_str), "%.1f C", temp_c);
+			} else {
+				snprintf(temp_str, sizeof(temp_str), "ERR");
+			}
 		}
 
-		draw_plant(&s_u8g2, frame);
+		draw_plant(&s_u8g2, frame, temp_str);
 		vTaskDelay(pdMS_TO_TICKS(FRAME_MS));
 	}
 }
