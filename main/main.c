@@ -9,6 +9,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "drv_ble.h"
 
 // дисплей
 #define I2C_SDA_PIN 8
@@ -464,6 +465,15 @@ static esp_err_t oled_init(void) {
 }
 
 void app_main(void) {
+	static ble_card_t s_card = {
+		.name_seed = 12345,
+		.generation = 1,
+		.stage = 2,
+	};
+
+
+	ble_start();
+
 	ESP_ERROR_CHECK(oled_init());
 	ESP_LOGI(TAG_IMU, "scanning bus 1 (SDA=%d, SCL=%d)", I2C_SDA_PIN_ACC,
 			 I2C_SCL_PIN_ACC);
@@ -487,9 +497,24 @@ void app_main(void) {
 	// 3. Анимация: номер кадра считается из прошедшего времени,
 	//    поэтому задержки планировщика не накапливаются.
 	const int64_t t_start_us = esp_timer_get_time();
+  int64_t last_sec = -1;
+
 
 	for (;;) {
 		const int64_t elapsed_ms = (esp_timer_get_time() - t_start_us) / 1000;
+		const int64_t elapsed_s = elapsed_ms / 1000;
+		if (elapsed_s != last_sec) {
+				last_sec = elapsed_s;
+
+				/* ЗАГЛУШКА: здесь потом будет gl_step(). Пока — чтобы видеть изменения на телефоне. */
+				s_card.water  = (int16_t)(1000 - (elapsed_s % 1000));
+				s_card.energy = (int16_t)(1000 - (elapsed_s % 700));
+				s_card.health = 900;
+				s_card.flags  = (elapsed_s % 2) ? BLE_CARD_FLAG_FLOWERING : 0;
+
+				ble_set_card(&s_card);
+		}
+
 		const uint8_t frame =
 			(uint8_t)((elapsed_ms / FRAME_MS) % MONSTERA_FRAME_COUNT);
 
