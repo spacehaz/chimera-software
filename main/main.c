@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "drv_ble.h"
+#include "drv_buttons.h"
 
 // дисплей
 #define I2C_SDA_PIN 8
@@ -41,6 +42,25 @@
 
 #define OLED_SCL_HZ 400000
 #define IMU_SCL_HZ 100000 /* отладка; поднять, когда провода укоротятся */
+
+
+// remove later (!!!!!)
+static void btn_test_task(void *arg)
+{
+    btn_event_t evts[8];
+
+    while (1) {
+        int n = drv_buttons_poll(evts, 8);
+        for (int i = 0; i < n; i++) {
+            ESP_LOGI("btn", "%s %s",
+                     evts[i].id == BTN_OK ? "OK" :
+                     evts[i].id == BTN_CANCEL ? "CANCEL" :
+                     evts[i].id == BTN_UP ? "UP" : "DOWN",
+                     evts[i].evt == BTN_EVT_PRESS ? "pressed" : "released");
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
 
 static inline int16_t be16(const uint8_t *p) {
 	return (int16_t)(((uint16_t)p[0] << 8) | p[1]);
@@ -465,6 +485,9 @@ static esp_err_t oled_init(void) {
 }
 
 void app_main(void) {
+	drv_buttons_init();
+	xTaskCreate(btn_test_task, "btn_test", 3072, NULL, 5, NULL);
+
 	static ble_card_t s_card = {
 		.name_seed = 12345,
 		.generation = 1,

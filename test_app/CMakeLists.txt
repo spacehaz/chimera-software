@@ -1,6 +1,8 @@
+
 # This is the project CMakeLists.txt file for the test subproject
 cmake_minimum_required(VERSION 3.22)
 
+set(COMPONENTS "main" "game_logic")
 # Include the components directory of the main application:
 #
 set(EXTRA_COMPONENT_DIRS "../components")
