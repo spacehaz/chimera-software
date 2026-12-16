@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include "drv_ble.h"
 #include "drv_buttons.h"
-
+#include "drv_buzzer.h"
 // дисплей
 #define I2C_SDA_PIN 8
 #define I2C_SCL_PIN 9
@@ -48,16 +48,40 @@
 static void btn_test_task(void *arg)
 {
     btn_event_t evts[8];
+    int64_t off_at_us = 0;   /* 0 — тишина */
 
     while (1) {
         int n = drv_buttons_poll(evts, 8);
+
         for (int i = 0; i < n; i++) {
-            ESP_LOGI("btn", "%s %s",
-                     evts[i].id == BTN_OK ? "OK" :
-                     evts[i].id == BTN_CANCEL ? "CANCEL" :
-                     evts[i].id == BTN_UP ? "UP" : "DOWN",
-                     evts[i].evt == BTN_EVT_PRESS ? "pressed" : "released");
+            if (evts[i].evt != BTN_EVT_PRESS) {
+                continue;
+            }
+
+            uint32_t freq = 0;
+            switch (evts[i].id) {
+                case BTN_OK:     freq = 2000; break;
+                case BTN_CANCEL: freq = 2500; break;
+                case BTN_UP:     freq = 3000; break;
+                case BTN_DOWN:   freq = 4000; break;
+            }
+
+            esp_err_t err = drv_buzzer_tone(freq);
+            if (err == ESP_OK) {
+                off_at_us = esp_timer_get_time() + 150LL * 1000;  /* 150 мс */
+                ESP_LOGI("btn", "beep %u Hz", (unsigned)freq);
+            } else {
+                ESP_LOGE("btn", "tone %u Hz failed: %s",
+                         (unsigned)freq, esp_err_to_name(err));
+            }
         }
+
+        /* Не vTaskDelay, а проверка по времени: опрос кнопок не останавливается. */
+        if (off_at_us != 0 && esp_timer_get_time() >= off_at_us) {
+            drv_buzzer_silence();
+            off_at_us = 0;
+        }
+
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
@@ -486,6 +510,13 @@ static esp_err_t oled_init(void) {
 
 void app_main(void) {
 	drv_buttons_init();
+
+	const drv_buzzer_cfg_t buzzer_cfg = {
+		.gpio_num   = DRV_BUZZER_GPIO,
+		.active_low = DRV_BUZZER_ACTIVE_LOW,
+	};
+	ESP_ERROR_CHECK(drv_buzzer_init(&buzzer_cfg));
+
 	xTaskCreate(btn_test_task, "btn_test", 3072, NULL, 5, NULL);
 
 	static ble_card_t s_card = {

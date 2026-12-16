@@ -13,8 +13,8 @@ Part of the embedded plan in `../CLAUDE.md`. The project was recreated from scra
 
 ## Environment
 
-- ESP-IDF: `~/.espressif/v6.1/esp-idf`
-- Activate in every new terminal tab: `. ~/.espressif/v6.1/esp-idf/export.sh`
+- ESP-IDF: `~/.espressif/v6.1.1/esp-idf`
+- Activate in every new terminal tab: `. ~/.espressif/v6.1.1/esp-idf/export.sh`
 - Project path: `/Users/hazobaykulov/www/C/chimera-software`
 - Predecessor path was `/Users/hazobaykulov/www/native-dev/C-CPP/chimera`. If a command in old notes
   points there, substitute the current path.
@@ -472,26 +472,56 @@ Done:
 5. Component `components/game_logic/`: `CMakeLists.txt`, `game_logic.h`, `game_logic.c`, `test/`
 6. `main/CMakeLists.txt` has `REQUIRES game_logic`
 7. `main/main.c`: pet loop (hunger 50, `feed_pet` when < 70, 5 s delay). Main project builds.
+   Заменено настоящей моделью (см. 11): `feed_pet` и `chimera_pet_t` удалены.
 8. `test_app/`: Unity project for `game_logic`, builds for esp32s3.
    `test_app/CMakeLists.txt` (`EXTRA_COMPONENT_DIRS`, `TEST_COMPONENTS "game_logic"`, no
    `MINIMAL_BUILD`), `test_app/sdkconfig.defaults`, `test_app/main/{CMakeLists.txt,main.c}`,
    `components/game_logic/test/{CMakeLists.txt,test_game_logic.c}`.
 9. `.gitignore`: `build/`, `sdkconfig.old`, `managed_components/`, `dependencies.lock`
 10. `git init` done, one commit (`added initial version`)
+11. `components/game_logic/`: `NAME_LEN` + `gl_name_generate` (таблица из 16 слогов по 2 буквы,
+    `rng_next` xorshift32, всегда 6 символов). Добавлены `gene_t`, `genotype_t`, `stage_t`,
+    `plant_t` (с `char name[NAME_LEN+1]`, 80 байт) и `_Static_assert` на `sizeof`/`offsetof`.
+12. `components/game_logic/test/`: два Unity-теста (форма имени, детерминизм). `test_app` гоняет
+    их на устройстве через `unity_run_all_tests()` — интерактивное меню убрано.
+13. `components/drv_buttons/`: `drv_buttons_init` + `drv_buttons_poll` (опрос 10 мс, история 3 бита
+    = 30 мс дебаунса, события только на переходах). Проверено на железе: GPIO4/5/6 на GND,
+    внутренний pull-up.
+14. `test_app/CMakeLists.txt`: `set(COMPONENTS "main" "game_logic")` — без этого в тестовую сборку
+    попадал `drv_ble` и падал на `nimble/nimble_port.h`.
 
 Next (in order):
-1. Replace the placeholder pet with the real data model: `game_logic.h` gets `gene_t`,
-   `genotype_t`, `allele_def_t`, `seed_t`, `plant_t`, `garden_t`, `stage_t`, `gl_events_t`,
-   and the three-function interface. Start with `gl_garden_init` + `gl_step` doing only
-   `age_s += dt` and slow water decay.
-2. Unity test for that on the host / test_app.
-3. Drivers one at a time, each with a smoke test: I²C scanner → OLED text → buzzer tone →
-   buttons → MPU6050 → BME680.
-4. Wire `app_task` event queue and the screen FSM.
-5. NVS store with `version`, `checksum`, field-by-field serialization.
+
+1. `gl_garden_init` + `gl_step`: пока только `age_s += dt` и медленный расход воды. `gl_step`
+   обязан сам дробить большой `dt` на шаги ~60 с (никогда на стороне вызывающего). Тест на это.
+2. `garden_t`, `seed_t`, `allele_def_t` + таблица аллелей (`static const`, индексы, не значения).
+3. **`store` — ОТЛОЖЕНО, спека согласована, реализовать позже:**
+   - `components/store/`, `REQUIRES nvs_flash game_logic`.
+   - API: `store_init`, `store_load`, `store_save`, `store_erase`;
+     `store_result_t { STORE_OK, STORE_EMPTY, STORE_CORRUPT }`.
+   - `store_init` обязан повторять `nvs_flash_init()` на `ESP_ERR_NVS_NO_FREE_PAGES` и
+     `ESP_ERR_NVS_NEW_VERSION_FOUND` (erase + init), иначе все последующие `nvs_set_*` молча падают.
+   - namespace `"chimera"`, поле за полем. Блоб всей структуры нельзя: у `plant_t` паддинг на
+     байтах 25, 28–31, 66–67, 79 и он уйдёт на flash мусором.
+     Ключи: `ver` u32; `id` u32; `name` blob 7; `genes` blob 14; `gen` u16; `age` u64;
+     `stage_s` u32; `stage` u8; `water`/`energy`/`health`/`soil`/`stress` i16;
+     `env_t`/`env_h`/`env_l`/`env_a` i16; `touch` u32; `neglect` u32;
+     `flower`/`pollen`/`fruits` u8.
+   - Порядок чтения: нет namespace → EMPTY; нет `ver` → EMPTY; `ver != STORE_VERSION` → CORRUPT;
+     любой отсутствующий ключ → CORRUPT. **При CORRUPT никогда не стирать автоматически.**
+   - Когда появится `garden_t`, сериализовать надо **его**, а не отдельный `plant_t`:
+     plant + library + `next_id` + `rng_state` (без `rng_state` ломается детерминизм).
+   - Известное ограничение: NVS гарантирует целостность отдельного ключа, но не транзакцию по 22
+     ключам. Обрыв питания посреди `store_save` может оставить смесь старого и нового. Для v0.1
+     приемлемо (сохранение по событиям, не по тику); настоящее решение — два слота + номер
+     последовательности, записываемый последним.
+   - Проверка: первый запуск → `created: <имя>`; RST → `restored: <то же имя>`; `erase-flash` →
+     снова `created` (доказывает, что данные были во flash, а не в RAM).
+4. Очередь событий `app_task` + FSM экранов (кнопки кормят очередь).
+5. Оставшиеся драйверы: буззер, MPU6050, BME680 (OLED и кнопки готовы).
 6. Deep sleep + catch-up path.
 7. BLE meeting mode.
-8. Enclosure and battery.
+8. Корпус и батарея.
 
 ---
 
@@ -511,6 +541,20 @@ Next (in order):
 - Anything that must survive a reboot (especially `rng_state`) goes in the persisted struct.
 - Persist a `version` field first and write a migration path before shipping any storage format.
 - Never optimize struct size here; optimize storage-format stability instead.
+- Кириллица в именах файлов: `drv_buttons.с` (U+0441) выглядит как `drv_buttons.c`, но CMake его
+  не найдёт. Проверка: `printf '%s' имя | xxd`. Переименование: `mv drv_buttons.? drv_buttons.c`.
+- `TEST_COMPONENTS` НЕ ограничивает сборку: IDF собирает все компоненты из `EXTRA_COMPONENT_DIRS`.
+  Ограничивать через `set(COMPONENTS "main" <тестируемый>)` до `include(.../project.cmake)`.
+- `unity_run_tests_by_tag(tag, invert)`: второй аргумент — invert, `true` = «всё, кроме этого тега».
+- Тестовое приложение: `UNITY_BEGIN(); unity_run_all_tests(); UNITY_END();`.
+  `unity_run_menu()` busy-wait'ит на UART и роняет task watchdog.
+- `unity.h` сам `TEST_CASE` не объявляет: на устройстве он приходит из `unity_test_runner.h`,
+  который подключает `unity_config.h` при `CONFIG_UNITY_ENABLE_IDF_TEST_RUNNER`.
+- `clang` в PATH — кросс-компилятор Espressif под RISC-V. Для хоста `/usr/bin/cc`, иначе бинарник
+  не запускается (`exec format error`).
+- Хостовые тесты `game_logic`: раннер IDF через `cc` не собирается (нужны `esp_system.h`/`freertos`),
+  а `--preview set-target linux` в 6.1.1 падает на `esp_hal_ana_cmpr`. Рабочий путь — ванильная
+  `unity.c` + shim для `TEST_CASE` (пока не заведён).
 - VS Code: open the project folder itself (not the parent), then run
   `C/C++: Reset IntelliSense Database`. The compiler in `.vscode/settings.json` must be
   `xtensa-esp32s3-elf-gcc`.
@@ -518,7 +562,7 @@ Next (in order):
 # Useful commands
 
 ```sh
-. ~/.espressif/v6.1/esp-idf/export.sh
+. ~/.espressif/v6.1.1/esp-idf/export.sh
 cd "/Users/hazobaykulov/www/C/chimera-software"
 idf.py build
 idf.py -p /dev/cu.usbmodemXXXX flash monitor
